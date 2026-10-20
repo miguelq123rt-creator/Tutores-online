@@ -27,9 +27,10 @@ if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
 
 require_once __DIR__ . "/../config/conexion.php";
 
-$sql = "SELECT nombre, correo, contrasena, rol
+$sql = "SELECT id, nombre, correo, contrasena_hash, rol
         FROM dbo.Usuarios
-        WHERE correo = ?";
+        WHERE correo = ?
+          AND estado = 1";
 $stmt = sqlsrv_query($conexion, $sql, array($email));
 if ($stmt === false) {
     error_log(print_r(sqlsrv_errors(), true));
@@ -46,8 +47,8 @@ sqlsrv_free_stmt($stmt);
 
 if (
     $usuario === null ||
-    !is_string($usuario["contrasena"]) ||
-    !password_verify($password, $usuario["contrasena"])
+    !is_string($usuario["contrasena_hash"]) ||
+    !password_verify($password, $usuario["contrasena_hash"])
 ) {
     exit("Correo o contraseña incorrectos.");
 }
@@ -61,6 +62,7 @@ if (!in_array($rol, array("estudiante", "tutor"), true)) {
 session_regenerate_id(true);
 
 $_SESSION["usuario"] = array(
+    "id" => (int) $usuario["id"],
     "nombre" => $usuario["nombre"],
     "correo" => $usuario["correo"],
     "rol" => $rol

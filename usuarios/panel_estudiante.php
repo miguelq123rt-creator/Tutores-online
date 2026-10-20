@@ -10,7 +10,7 @@ if (!isset($_SESSION["usuario"]["rol"]) || $_SESSION["usuario"]["rol"] !== "estu
     exit;
 }
 
-if (!isset($_SESSION["usuario"]["correo"]) || !is_string($_SESSION["usuario"]["correo"]) || trim($_SESSION["usuario"]["correo"]) === "") {
+if (!isset($_SESSION["usuario"]["id"]) || (int) $_SESSION["usuario"]["id"] < 1) {
     header("Location: login.php");
     exit;
 }
@@ -49,6 +49,7 @@ function obtenerFilas($conexion, $sql, $parametros, &$error)
 }
 
 $nombreEstudiante = $_SESSION["usuario"]["nombre"] ?? "Estudiante";
+$idEstudiante = (int) $_SESSION["usuario"]["id"];
 $correoEstudiante = $_SESSION["usuario"]["correo"] ?? "";
 $filtroNombre = obtenerFiltro("nombre");
 $filtroMateria = obtenerFiltro("materia");
@@ -72,7 +73,10 @@ $estadoTablas = obtenerFilas(
     "SELECT
         CASE WHEN OBJECT_ID(N'dbo.Reservas', N'U') IS NOT NULL THEN 1 ELSE 0 END AS reservas,
         CASE WHEN OBJECT_ID(N'dbo.TutorPerfiles', N'U') IS NOT NULL THEN 1 ELSE 0 END AS perfiles,
-        CASE WHEN OBJECT_ID(N'dbo.Calificaciones', N'U') IS NOT NULL THEN 1 ELSE 0 END AS calificaciones",
+        CASE WHEN OBJECT_ID(N'dbo.Calificaciones', N'U') IS NOT NULL THEN 1 ELSE 0 END AS calificaciones,
+        CASE WHEN OBJECT_ID(N'dbo.Tutores', N'U') IS NOT NULL THEN 1 ELSE 0 END AS tutores,
+        CASE WHEN OBJECT_ID(N'dbo.TutorMaterias', N'U') IS NOT NULL THEN 1 ELSE 0 END AS tutor_materias,
+        CASE WHEN OBJECT_ID(N'dbo.Materias', N'U') IS NOT NULL THEN 1 ELSE 0 END AS materias",
     array(),
     $errorBaseDatos
 );
@@ -80,7 +84,10 @@ $estadoTablas = obtenerFilas(
 if (!$errorBaseDatos && isset($estadoTablas[0])) {
     $tablasDisponibles = (int) $estadoTablas[0]["reservas"] === 1
         && (int) $estadoTablas[0]["perfiles"] === 1
-        && (int) $estadoTablas[0]["calificaciones"] === 1;
+        && (int) $estadoTablas[0]["calificaciones"] === 1
+        && (int) $estadoTablas[0]["tutores"] === 1
+        && (int) $estadoTablas[0]["tutor_materias"] === 1
+        && (int) $estadoTablas[0]["materias"] === 1;
 }
 
 if ($tablasDisponibles) {
@@ -88,16 +95,17 @@ if ($tablasDisponibles) {
         $conexion,
         "SELECT TOP (100)
             r.reserva_id,
-            r.materia,
+            m.nombre AS materia,
             CONVERT(varchar(16), r.fecha_inicio, 120) AS fecha_inicio,
             r.estado,
             u.nombre AS nombre_tutor,
-            r.tutor_correo
+            u.correo AS tutor_correo
         FROM dbo.Reservas AS r
-        LEFT JOIN dbo.Usuarios AS u ON u.correo = r.tutor_correo
-        WHERE r.estudiante_correo = ?
+        INNER JOIN dbo.Usuarios AS u ON u.id = r.tutor_id
+        INNER JOIN dbo.Materias AS m ON m.materia_id = r.materia_id
+        WHERE r.estudiante_id = ?
         ORDER BY r.fecha_inicio DESC",
-        array($correoEstudiante),
+        array($idEstudiante),
         $errorBaseDatos
     );
 
@@ -123,17 +131,18 @@ if ($tablasDisponibles) {
             c.comentario,
             CONVERT(varchar(10), c.fecha, 23) AS fecha,
             u.nombre AS nombre_tutor,
-            c.tutor_correo
+            u.correo AS tutor_correo
         FROM dbo.Calificaciones AS c
-        LEFT JOIN dbo.Usuarios AS u ON u.correo = c.tutor_correo
-        WHERE c.estudiante_correo = ?
+        INNER JOIN dbo.Reservas AS r ON r.reserva_id = c.reserva_id
+        INNER JOIN dbo.Usuarios AS u ON u.id = r.tutor_id
+        WHERE r.estudiante_id = ?
         ORDER BY c.fecha DESC",
-        array($correoEstudiante),
+        array($idEstudiante),
         $errorBaseDatos
     );
 
     if ($busquedaRealizada) {
-        $condiciones = array("u.rol = 'tutor'");
+        $condiciones = array("u.rol = 'tutor'", "t.estado = 1", "m.estado = 1");
         $parametros = array();
 
         if ($filtroNombre !== "") {
@@ -141,7 +150,7 @@ if ($tablasDisponibles) {
             $parametros[] = "%" . $filtroNombre . "%";
         }
         if ($filtroMateria !== "") {
-            $condiciones[] = "p.materia LIKE ?";
+            $condiciones[] = "m.nombre LIKE ?";
             $parametros[] = "%" . $filtroMateria . "%";
         }
         if ($filtroPrecio !== "" && is_numeric($filtroPrecio) && (float) $filtroPrecio >= 0) {
@@ -160,16 +169,23 @@ if ($tablasDisponibles) {
 
         $sqlTutores = "SELECT TOP (50)
                 u.nombre,
-                p.materia,
+                m.nombre AS materia,
                 p.precio_hora,
                 p.modalidad,
                 AVG(CAST(c.puntuacion AS decimal(5,2))) AS calificacion,
                 COUNT(c.calificacion_id) AS total_calificaciones
             FROM dbo.TutorPerfiles AS p
-            INNER JOIN dbo.Usuarios AS u ON u.correo = p.tutor_correo
-            LEFT JOIN dbo.Calificaciones AS c ON c.tutor_correo = p.tutor_correo
+            INNER JOIN dbo.Tutores AS t ON t.tutor_id = p.tutor_id
+            INNER JOIN dbo.Usuarios AS u ON u.id = t.tutor_id
+            INNER JOIN dbo.TutorMaterias AS tm ON tm.tutor_id = p.tutor_id
+            INNER JOIN dbo.Materias AS m ON m.materia_id = tm.materia_id
+            LEFT JOIN (
+                SELECT r.tutor_id, c.calificacion_id, c.puntuacion
+                FROM dbo.Calificaciones AS c
+                INNER JOIN dbo.Reservas AS r ON r.reserva_id = c.reserva_id
+            ) AS c ON c.tutor_id = p.tutor_id
             WHERE " . implode(" AND ", $condiciones) . "
-            GROUP BY u.nombre, p.materia, p.precio_hora, p.modalidad";
+            GROUP BY u.nombre, m.nombre, p.precio_hora, p.modalidad";
 
         if ($calificacionValida) {
             $sqlTutores .= " HAVING AVG(CAST(c.puntuacion AS decimal(5,2))) >= ?";
@@ -228,7 +244,7 @@ $ruta_secciones = "../index.php";
         <?php elseif (!$tablasDisponibles): ?>
             <div class="dashboard-alert info" role="status">
                 <strong>El panel está listo, pero faltan tablas para mostrar datos.</strong>
-                Ejecuta el script <code>database/dashboard_estudiante.sql</code> en la base de datos TutoOnline. No se modifican ni eliminan los datos existentes.
+                Ejecuta <code>database/script_mejorado.sql</code> en una instalación nueva, o el script de migración si conservas la base anterior.
             </div>
         <?php endif; ?>
 
@@ -278,9 +294,9 @@ $ruta_secciones = "../index.php";
                             <?php foreach ($tutores as $tutor): ?>
                                 <article class="tutor-result">
                                     <span class="tutor-avatar"><?php echo escapar(mb_strtoupper(mb_substr((string) $tutor["nombre"], 0, 1, "UTF-8"), "UTF-8")); ?></span>
-                                    <div class="tutor-result-info"><h3><?php echo escapar($tutor["nombre"]); ?></h3><p><?php echo escapar($tutor["materia"]); ?> · <?php echo escapar($tutor["modalidad"]); ?></p></div>
+                                    <div class="tutor-result-info"><h3><?php echo escapar($tutor["nombre"]); ?></h3><p><?php echo escapar($tutor["materia"]); ?> · <?php echo escapar($tutor["modalidad"] ?: "Modalidad por definir"); ?></p></div>
                                     <div class="tutor-rating"><?php echo $tutor["calificacion"] !== null ? "★ " . escapar(number_format((float) $tutor["calificacion"], 1)) : "☆ Sin calificaciones"; ?><small><?php echo escapar($tutor["total_calificaciones"]); ?> opiniones</small></div>
-                                    <strong class="tutor-price"><?php echo escapar(number_format((float) $tutor["precio_hora"], 2)); ?><small>por hora</small></strong>
+                                    <strong class="tutor-price"><?php echo $tutor["precio_hora"] === null ? "Por definir" : escapar(number_format((float) $tutor["precio_hora"], 2)); ?><?php if ($tutor["precio_hora"] !== null): ?><small>por hora</small><?php endif; ?></strong>
                                 </article>
                             <?php endforeach; ?>
                         </div>

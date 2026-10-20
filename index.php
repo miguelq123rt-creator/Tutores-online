@@ -23,25 +23,36 @@ require_once __DIR__ . "/config/conexion.php";
 
 $sqlTutores = "SELECT TOP (6)
         u.nombre,
-        p.materia,
+        m.nombre AS materia,
         p.precio_hora,
         p.modalidad,
         AVG(CAST(c.puntuacion AS decimal(5,2))) AS calificacion,
         COUNT(c.calificacion_id) AS total_calificaciones
     FROM dbo.TutorPerfiles AS p
+    INNER JOIN dbo.Tutores AS t
+        ON t.tutor_id = p.tutor_id
     INNER JOIN dbo.Usuarios AS u
-        ON u.correo = p.tutor_correo
-       AND u.rol = N'tutor'
-    LEFT JOIN dbo.Calificaciones AS c
-        ON c.tutor_correo = p.tutor_correo";
+        ON u.id = t.tutor_id
+    INNER JOIN dbo.TutorMaterias AS tm
+        ON tm.tutor_id = p.tutor_id
+    INNER JOIN dbo.Materias AS m
+        ON m.materia_id = tm.materia_id
+    LEFT JOIN (
+        SELECT r.tutor_id, c.calificacion_id, c.puntuacion
+        FROM dbo.Calificaciones AS c
+        INNER JOIN dbo.Reservas AS r ON r.reserva_id = c.reserva_id
+    ) AS c
+        ON c.tutor_id = p.tutor_id
+    WHERE t.estado = 1
+      AND m.estado = 1";
 $parametrosTutores = array();
 
 if ($materiaBuscada !== "") {
-    $sqlTutores .= " WHERE p.materia LIKE ?";
+    $sqlTutores .= " AND m.nombre LIKE ?";
     $parametrosTutores[] = "%" . $materiaBuscada . "%";
 }
 
-$sqlTutores .= " GROUP BY u.nombre, p.materia, p.precio_hora, p.modalidad
+$sqlTutores .= " GROUP BY u.nombre, m.nombre, p.precio_hora, p.modalidad
     ORDER BY AVG(CAST(c.puntuacion AS decimal(5,2))) DESC, u.nombre ASC";
 
 $stmtTutores = sqlsrv_query($conexion, $sqlTutores, $parametrosTutores);
@@ -150,7 +161,9 @@ if ($stmtTutores === false) {
                                 "presencial" => "Presencial",
                                 "ambas" => "En línea y presencial"
                             );
-                            $modalidadTutor = $modalidades[$tutor["modalidad"]] ?? $tutor["modalidad"];
+                            $modalidadTutor = $tutor["modalidad"] === null
+                                ? "Modalidad por definir"
+                                : ($modalidades[$tutor["modalidad"]] ?? $tutor["modalidad"]);
                             ?>
                             <article class="tarjeta-tutor">
                                 <div class="tarjeta-inicial" aria-hidden="true">
@@ -171,8 +184,12 @@ if ($stmtTutores === false) {
                                 </p>
                                 <span class="tarjeta-modalidad"><?php echo htmlspecialchars((string) $modalidadTutor, ENT_QUOTES, "UTF-8"); ?></span>
                                 <p class="tarjeta-precio">
-                                    <?php echo htmlspecialchars(number_format((float) $tutor["precio_hora"], 2), ENT_QUOTES, "UTF-8"); ?>
-                                    <span>por hora</span>
+                                    <?php if ($tutor["precio_hora"] === null): ?>
+                                        Precio por definir
+                                    <?php else: ?>
+                                        <?php echo htmlspecialchars(number_format((float) $tutor["precio_hora"], 2), ENT_QUOTES, "UTF-8"); ?>
+                                        <span>por hora</span>
+                                    <?php endif; ?>
                                 </p>
                             </article>
                         <?php endforeach; ?>

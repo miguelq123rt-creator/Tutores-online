@@ -11,9 +11,8 @@ if (!isset($_SESSION["usuario"]["rol"]) || $_SESSION["usuario"]["rol"] !== "tuto
 }
 
 if (
-    !isset($_SESSION["usuario"]["correo"]) ||
-    !is_string($_SESSION["usuario"]["correo"]) ||
-    trim($_SESSION["usuario"]["correo"]) === ""
+    !isset($_SESSION["usuario"]["id"]) ||
+    (int) $_SESSION["usuario"]["id"] < 1
 ) {
     header("Location: ../usuarios/login.php");
     exit;
@@ -46,7 +45,7 @@ function consultarFilas($conexion, $sql, $parametros = array())
     return $filas;
 }
 
-$correoTutor = trim($_SESSION["usuario"]["correo"]);
+$idTutor = (int) $_SESSION["usuario"]["id"];
 $nombreTutor = $_SESSION["usuario"]["nombre"] ?? "Tutor";
 $mensaje = $_SESSION["mensaje_dashboard_tutor"] ?? "";
 $tipoMensaje = $_SESSION["tipo_mensaje_dashboard_tutor"] ?? "success";
@@ -97,25 +96,50 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             $_SESSION["mensaje_dashboard_tutor"] = "Revisa la materia, el precio y la modalidad.";
             $_SESSION["tipo_mensaje_dashboard_tutor"] = "error";
         } else {
-            // Se actualiza el perfil existente o se crea el primero para este correo.
-            $sql = "IF EXISTS (SELECT 1 FROM dbo.TutorPerfiles WHERE tutor_correo = ?)
-                    BEGIN
-                        UPDATE dbo.TutorPerfiles
-                        SET materia = ?, precio_hora = ?, modalidad = ?
-                        WHERE tutor_correo = ?;
-                    END
-                    ELSE
-                    BEGIN
-                        INSERT INTO dbo.TutorPerfiles (tutor_correo, materia, precio_hora, modalidad)
-                        VALUES (?, ?, ?, ?);
-                    END";
+            $sql = "SET NOCOUNT ON;
+                    SET XACT_ABORT ON;
+                    BEGIN TRY
+                        BEGIN TRANSACTION;
+
+                        DECLARE @tutor_id INT = ?;
+                        DECLARE @materia NVARCHAR(120) = ?;
+                        DECLARE @precio_hora DECIMAL(10, 2) = ?;
+                        DECLARE @modalidad NVARCHAR(20) = ?;
+                        DECLARE @materia_id INT;
+
+                        SELECT @materia_id = materia_id
+                        FROM dbo.Materias WITH (UPDLOCK, HOLDLOCK)
+                        WHERE nombre = @materia;
+
+                        IF @materia_id IS NULL
+                        BEGIN
+                            INSERT INTO dbo.Materias (nombre) VALUES (@materia);
+                            SET @materia_id = CONVERT(INT, SCOPE_IDENTITY());
+                        END;
+
+                        UPDATE dbo.TutorPerfiles WITH (UPDLOCK, SERIALIZABLE)
+                        SET precio_hora = @precio_hora, modalidad = @modalidad
+                        WHERE tutor_id = @tutor_id;
+
+                        IF @@ROWCOUNT = 0
+                            INSERT INTO dbo.TutorPerfiles (tutor_id, precio_hora, modalidad)
+                            VALUES (@tutor_id, @precio_hora, @modalidad);
+
+                        IF NOT EXISTS (
+                            SELECT 1 FROM dbo.TutorMaterias
+                            WHERE tutor_id = @tutor_id AND materia_id = @materia_id
+                        )
+                            INSERT INTO dbo.TutorMaterias (tutor_id, materia_id)
+                            VALUES (@tutor_id, @materia_id);
+
+                        COMMIT TRANSACTION;
+                    END TRY
+                    BEGIN CATCH
+                        IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+                        THROW;
+                    END CATCH";
             $parametros = array(
-                $correoTutor,
-                $materia,
-                (float) $precioTexto,
-                $modalidad,
-                $correoTutor,
-                $correoTutor,
+                $idTutor,
                 $materia,
                 (float) $precioTexto,
                 $modalidad
@@ -150,9 +174,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 "UPDATE dbo.Reservas
                  SET estado = ?
                  WHERE reserva_id = ?
-                   AND tutor_correo = ?
+                   AND tutor_id = ?
                    AND estado = N'pendiente'",
-                array($nuevoEstado, $idReserva, $correoTutor)
+                array($nuevoEstado, $idReserva, $idTutor)
             );
 
             if ($stmt === false) {
@@ -196,10 +220,12 @@ $errorConsulta = "";
 try {
     $perfiles = consultarFilas(
         $conexion,
-        "SELECT materia, precio_hora, modalidad
-         FROM dbo.TutorPerfiles
-         WHERE tutor_correo = ?",
-        array($correoTutor)
+        "SELECT m.nombre AS materia, p.precio_hora, p.modalidad
+         FROM dbo.TutorPerfiles AS p
+         INNER JOIN dbo.TutorMaterias AS tm ON tm.tutor_id = p.tutor_id
+         INNER JOIN dbo.Materias AS m ON m.materia_id = tm.materia_id
+         WHERE p.tutor_id = ?",
+        array($idTutor)
     );
     $perfil = isset($perfiles[0]) ? $perfiles[0] : null;
 
@@ -207,8 +233,8 @@ try {
         $conexion,
         "SELECT COUNT(*) AS total
          FROM dbo.Reservas
-         WHERE tutor_correo = ? AND estado = N'pendiente'",
-        array($correoTutor)
+         WHERE tutor_id = ? AND estado = N'pendiente'",
+        array($idTutor)
     );
     $totalPendientes = isset($filasPendientes[0]) ? (int) $filasPendientes[0]["total"] : 0;
 
@@ -216,26 +242,27 @@ try {
         $conexion,
         "SELECT TOP (50)
             r.reserva_id,
-            r.estudiante_correo,
+            u.correo AS estudiante_correo,
             u.nombre AS nombre_estudiante,
-            r.materia,
+            m.nombre AS materia,
             CONVERT(varchar(16), r.fecha_inicio, 120) AS fecha_inicio,
             r.estado
          FROM dbo.Reservas AS r
-         LEFT JOIN dbo.Usuarios AS u ON u.correo = r.estudiante_correo
-         WHERE r.tutor_correo = ?
+         INNER JOIN dbo.Usuarios AS u ON u.id = r.estudiante_id
+         INNER JOIN dbo.Materias AS m ON m.materia_id = r.materia_id
+         WHERE r.tutor_id = ?
          ORDER BY r.fecha_inicio DESC",
-        array($correoTutor)
+        array($idTutor)
     );
 
     $filasClasesProximas = consultarFilas(
         $conexion,
         "SELECT COUNT(*) AS total
          FROM dbo.Reservas
-         WHERE tutor_correo = ?
+         WHERE tutor_id = ?
            AND estado IN (N'aceptada', N'confirmada')
            AND fecha_inicio >= SYSDATETIME()",
-        array($correoTutor)
+        array($idTutor)
     );
     $totalProximas = isset($filasClasesProximas[0]) ? (int) $filasClasesProximas[0]["total"] : 0;
 
@@ -243,43 +270,46 @@ try {
         $conexion,
         "SELECT TOP (50)
             r.reserva_id,
-            r.estudiante_correo,
+            u.correo AS estudiante_correo,
             u.nombre AS nombre_estudiante,
-            r.materia,
+            m.nombre AS materia,
             CONVERT(varchar(16), r.fecha_inicio, 120) AS fecha_inicio,
             r.estado
          FROM dbo.Reservas AS r
-         LEFT JOIN dbo.Usuarios AS u ON u.correo = r.estudiante_correo
-         WHERE r.tutor_correo = ?
+         INNER JOIN dbo.Usuarios AS u ON u.id = r.estudiante_id
+         INNER JOIN dbo.Materias AS m ON m.materia_id = r.materia_id
+         WHERE r.tutor_id = ?
            AND r.estado IN (N'aceptada', N'confirmada')
            AND r.fecha_inicio >= SYSDATETIME()
          ORDER BY r.fecha_inicio ASC",
-        array($correoTutor)
+        array($idTutor)
     );
 
     $clasesCompletadas = consultarFilas(
         $conexion,
         "SELECT TOP (100)
             r.reserva_id,
-            r.estudiante_correo,
+            u.correo AS estudiante_correo,
             u.nombre AS nombre_estudiante,
-            r.materia,
+            m.nombre AS materia,
             CONVERT(varchar(16), r.fecha_inicio, 120) AS fecha_inicio,
             r.estado
          FROM dbo.Reservas AS r
-         LEFT JOIN dbo.Usuarios AS u ON u.correo = r.estudiante_correo
-         WHERE r.tutor_correo = ?
-           AND r.estado IN (N'completada', N'completado')
+         INNER JOIN dbo.Usuarios AS u ON u.id = r.estudiante_id
+         INNER JOIN dbo.Materias AS m ON m.materia_id = r.materia_id
+         WHERE r.tutor_id = ?
+           AND r.estado = N'completada'
          ORDER BY r.fecha_inicio DESC",
-        array($correoTutor)
+        array($idTutor)
     );
 
     $filasPromedio = consultarFilas(
         $conexion,
-        "SELECT AVG(CAST(puntuacion AS decimal(5,2))) AS promedio, COUNT(*) AS total
-         FROM dbo.Calificaciones
-         WHERE tutor_correo = ?",
-        array($correoTutor)
+        "SELECT AVG(CAST(c.puntuacion AS decimal(5,2))) AS promedio, COUNT(*) AS total
+         FROM dbo.Calificaciones AS c
+         INNER JOIN dbo.Reservas AS r ON r.reserva_id = c.reserva_id
+         WHERE r.tutor_id = ?",
+        array($idTutor)
     );
     if (isset($filasPromedio[0]) && (int) $filasPromedio[0]["total"] > 0) {
         $promedio = (float) $filasPromedio[0]["promedio"];
@@ -292,13 +322,14 @@ try {
             c.puntuacion,
             c.comentario,
             CONVERT(varchar(10), c.fecha, 23) AS fecha,
-            c.estudiante_correo,
+            u.correo AS estudiante_correo,
             u.nombre AS nombre_estudiante
          FROM dbo.Calificaciones AS c
-         LEFT JOIN dbo.Usuarios AS u ON u.correo = c.estudiante_correo
-         WHERE c.tutor_correo = ?
+         INNER JOIN dbo.Reservas AS r ON r.reserva_id = c.reserva_id
+         INNER JOIN dbo.Usuarios AS u ON u.id = r.estudiante_id
+         WHERE r.tutor_id = ?
          ORDER BY c.fecha DESC",
-        array($correoTutor)
+        array($idTutor)
     );
 
 } catch (RuntimeException $excepcion) {
@@ -351,7 +382,7 @@ $ruta_secciones = "../index.php";
             <div class="dashboard-alert <?php echo escapar($tipoMensaje); ?>" role="status"><?php echo escapar($mensaje); ?></div>
         <?php endif; ?>
         <?php if ($errorConsulta !== ""): ?>
-            <div class="dashboard-alert error" role="alert"><?php echo escapar($errorConsulta); ?> Si una tabla todavía no existe, ejecuta <code>database/dashboard_estudiante.sql</code> en TutoOnline.</div>
+            <div class="dashboard-alert error" role="alert"><?php echo escapar($errorConsulta); ?> En una instalación nueva, ejecuta <code>database/script_mejorado.sql</code> desde SSMS.</div>
         <?php endif; ?>
 
         <section class="stats-grid" aria-label="Resumen del tutor">
