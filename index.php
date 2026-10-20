@@ -22,27 +22,22 @@ $errorTutores = false;
 require_once __DIR__ . "/config/conexion.php";
 
 $sqlTutores = "SELECT TOP (6)
-        u.nombre,
+        LTRIM(RTRIM(u.nombre + N' ' + u.apellido)) AS nombre,
         m.nombre AS materia,
-        p.precio_hora,
-        p.modalidad,
-        AVG(CAST(c.puntuacion AS decimal(5,2))) AS calificacion,
-        COUNT(c.calificacion_id) AS total_calificaciones
-    FROM dbo.TutorPerfiles AS p
-    INNER JOIN dbo.Tutores AS t
-        ON t.tutor_id = p.tutor_id
-    INNER JOIN dbo.Usuarios AS u
-        ON u.id = t.tutor_id
-    INNER JOIN dbo.TutorMaterias AS tm
-        ON tm.tutor_id = p.tutor_id
-    INNER JOIN dbo.Materias AS m
-        ON m.materia_id = tm.materia_id
+        t.precio_hora,
+        t.modalidad,
+        AVG(CAST(c.calificacion AS decimal(5,2))) AS calificacion,
+        COUNT(c.id_resena) AS total_calificaciones
+    FROM dbo.tutores AS t
+    INNER JOIN dbo.usuarios AS u ON u.id_usuario = t.id_usuario
+    INNER JOIN dbo.tutor_materia AS tm ON tm.id_tutor = t.id_tutor
+    INNER JOIN dbo.materias AS m ON m.id_materia = tm.id_materia
     LEFT JOIN (
-        SELECT r.tutor_id, c.calificacion_id, c.puntuacion
-        FROM dbo.Calificaciones AS c
-        INNER JOIN dbo.Reservas AS r ON r.reserva_id = c.reserva_id
+        SELECT r.id_tutor, c.id_resena, c.calificacion
+        FROM dbo.resenas AS c
+        INNER JOIN dbo.tutorias AS r ON r.id_tutoria = c.id_tutoria
     ) AS c
-        ON c.tutor_id = p.tutor_id
+        ON c.id_tutor = t.id_tutor
     WHERE t.estado = 1
       AND m.estado = 1";
 $parametrosTutores = array();
@@ -52,8 +47,8 @@ if ($materiaBuscada !== "") {
     $parametrosTutores[] = "%" . $materiaBuscada . "%";
 }
 
-$sqlTutores .= " GROUP BY u.nombre, m.nombre, p.precio_hora, p.modalidad
-    ORDER BY AVG(CAST(c.puntuacion AS decimal(5,2))) DESC, u.nombre ASC";
+$sqlTutores .= " GROUP BY u.nombre, u.apellido, m.nombre, t.precio_hora, t.modalidad
+    ORDER BY AVG(CAST(c.calificacion AS decimal(5,2))) DESC, u.nombre ASC";
 
 $stmtTutores = sqlsrv_query($conexion, $sqlTutores, $parametrosTutores);
 if ($stmtTutores === false) {

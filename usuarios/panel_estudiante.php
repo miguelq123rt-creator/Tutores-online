@@ -68,43 +68,61 @@ $busquedaRealizada = isset($_GET["buscar"]);
 
 require_once __DIR__ . "/../config/conexion.php";
 
+$idUsuarioEstudiante = $idEstudiante;
+$estudianteActual = obtenerFilas(
+    $conexion,
+    "SELECT id_estudiante FROM dbo.estudiantes WHERE id_usuario = ?",
+    array($idUsuarioEstudiante),
+    $errorBaseDatos
+);
+if (isset($estudianteActual[0])) {
+    $idEstudiante = (int) $estudianteActual[0]["id_estudiante"];
+} else {
+    $errorBaseDatos = true;
+}
+
 $estadoTablas = obtenerFilas(
     $conexion,
     "SELECT
-        CASE WHEN OBJECT_ID(N'dbo.Reservas', N'U') IS NOT NULL THEN 1 ELSE 0 END AS reservas,
-        CASE WHEN OBJECT_ID(N'dbo.TutorPerfiles', N'U') IS NOT NULL THEN 1 ELSE 0 END AS perfiles,
-        CASE WHEN OBJECT_ID(N'dbo.Calificaciones', N'U') IS NOT NULL THEN 1 ELSE 0 END AS calificaciones,
-        CASE WHEN OBJECT_ID(N'dbo.Tutores', N'U') IS NOT NULL THEN 1 ELSE 0 END AS tutores,
-        CASE WHEN OBJECT_ID(N'dbo.TutorMaterias', N'U') IS NOT NULL THEN 1 ELSE 0 END AS tutor_materias,
-        CASE WHEN OBJECT_ID(N'dbo.Materias', N'U') IS NOT NULL THEN 1 ELSE 0 END AS materias",
+        CASE WHEN OBJECT_ID(N'dbo.tutorias', N'U') IS NOT NULL THEN 1 ELSE 0 END AS reservas,
+        CASE WHEN OBJECT_ID(N'dbo.resenas', N'U') IS NOT NULL THEN 1 ELSE 0 END AS calificaciones,
+        CASE WHEN OBJECT_ID(N'dbo.tutores', N'U') IS NOT NULL THEN 1 ELSE 0 END AS tutores,
+        CASE WHEN OBJECT_ID(N'dbo.tutor_materia', N'U') IS NOT NULL THEN 1 ELSE 0 END AS tutor_materias,
+        CASE WHEN OBJECT_ID(N'dbo.estudiantes', N'U') IS NOT NULL THEN 1 ELSE 0 END AS estudiantes,
+        CASE WHEN OBJECT_ID(N'dbo.materias', N'U') IS NOT NULL THEN 1 ELSE 0 END AS materias,
+        CASE WHEN COL_LENGTH(N'dbo.tutores', N'precio_hora') IS NOT NULL
+                   AND COL_LENGTH(N'dbo.tutores', N'modalidad') IS NOT NULL
+             THEN 1 ELSE 0 END AS perfil_completo",
     array(),
     $errorBaseDatos
 );
 
 if (!$errorBaseDatos && isset($estadoTablas[0])) {
     $tablasDisponibles = (int) $estadoTablas[0]["reservas"] === 1
-        && (int) $estadoTablas[0]["perfiles"] === 1
         && (int) $estadoTablas[0]["calificaciones"] === 1
         && (int) $estadoTablas[0]["tutores"] === 1
         && (int) $estadoTablas[0]["tutor_materias"] === 1
-        && (int) $estadoTablas[0]["materias"] === 1;
+        && (int) $estadoTablas[0]["estudiantes"] === 1
+        && (int) $estadoTablas[0]["materias"] === 1
+        && (int) $estadoTablas[0]["perfil_completo"] === 1;
 }
 
-if ($tablasDisponibles) {
+if ($tablasDisponibles && !$errorBaseDatos) {
     $reservas = obtenerFilas(
         $conexion,
         "SELECT TOP (100)
-            r.reserva_id,
+            r.id_tutoria AS reserva_id,
             m.nombre AS materia,
-            CONVERT(varchar(16), r.fecha_inicio, 120) AS fecha_inicio,
-            r.estado,
-            u.nombre AS nombre_tutor,
+            CONVERT(varchar(16), DATEADD(SECOND, DATEDIFF(SECOND, CONVERT(time, '00:00:00'), r.hora_inicio), CONVERT(datetime2(0), r.fecha)), 120) AS fecha_inicio,
+            LOWER(r.estado) AS estado,
+            LTRIM(RTRIM(u.nombre + N' ' + u.apellido)) AS nombre_tutor,
             u.correo AS tutor_correo
-        FROM dbo.Reservas AS r
-        INNER JOIN dbo.Usuarios AS u ON u.id = r.tutor_id
-        INNER JOIN dbo.Materias AS m ON m.materia_id = r.materia_id
-        WHERE r.estudiante_id = ?
-        ORDER BY r.fecha_inicio DESC",
+        FROM dbo.tutorias AS r
+        INNER JOIN dbo.tutores AS t ON t.id_tutor = r.id_tutor
+        INNER JOIN dbo.usuarios AS u ON u.id_usuario = t.id_usuario
+        INNER JOIN dbo.materias AS m ON m.id_materia = r.id_materia
+        WHERE r.id_estudiante = ?
+        ORDER BY r.fecha DESC, r.hora_inicio DESC",
         array($idEstudiante),
         $errorBaseDatos
     );
@@ -127,26 +145,27 @@ if ($tablasDisponibles) {
     $calificaciones = obtenerFilas(
         $conexion,
         "SELECT TOP (100)
-            c.puntuacion,
+            c.calificacion AS puntuacion,
             c.comentario,
             CONVERT(varchar(10), c.fecha, 23) AS fecha,
-            u.nombre AS nombre_tutor,
+            LTRIM(RTRIM(u.nombre + N' ' + u.apellido)) AS nombre_tutor,
             u.correo AS tutor_correo
-        FROM dbo.Calificaciones AS c
-        INNER JOIN dbo.Reservas AS r ON r.reserva_id = c.reserva_id
-        INNER JOIN dbo.Usuarios AS u ON u.id = r.tutor_id
-        WHERE r.estudiante_id = ?
+        FROM dbo.resenas AS c
+        INNER JOIN dbo.tutorias AS r ON r.id_tutoria = c.id_tutoria
+        INNER JOIN dbo.tutores AS t ON t.id_tutor = r.id_tutor
+        INNER JOIN dbo.usuarios AS u ON u.id_usuario = t.id_usuario
+        WHERE r.id_estudiante = ?
         ORDER BY c.fecha DESC",
         array($idEstudiante),
         $errorBaseDatos
     );
 
     if ($busquedaRealizada) {
-        $condiciones = array("u.rol = 'tutor'", "t.estado = 1", "m.estado = 1");
+        $condiciones = array("t.estado = 1", "m.estado = 1");
         $parametros = array();
 
         if ($filtroNombre !== "") {
-            $condiciones[] = "u.nombre LIKE ?";
+            $condiciones[] = "LTRIM(RTRIM(u.nombre + N' ' + u.apellido)) LIKE ?";
             $parametros[] = "%" . $filtroNombre . "%";
         }
         if ($filtroMateria !== "") {
@@ -154,11 +173,11 @@ if ($tablasDisponibles) {
             $parametros[] = "%" . $filtroMateria . "%";
         }
         if ($filtroPrecio !== "" && is_numeric($filtroPrecio) && (float) $filtroPrecio >= 0) {
-            $condiciones[] = "p.precio_hora <= ?";
+            $condiciones[] = "t.precio_hora <= ?";
             $parametros[] = (float) $filtroPrecio;
         }
         if ($filtroModalidad !== "" && in_array($filtroModalidad, array("online", "presencial"), true)) {
-            $condiciones[] = "(p.modalidad = ? OR p.modalidad = 'ambas')";
+            $condiciones[] = "(t.modalidad = ? OR t.modalidad = N'ambas')";
             $parametros[] = $filtroModalidad;
         }
 
@@ -168,30 +187,31 @@ if ($tablasDisponibles) {
             && (float) $filtroCalificacion <= 5;
 
         $sqlTutores = "SELECT TOP (50)
-                u.nombre,
+                LTRIM(RTRIM(u.nombre + N' ' + u.apellido)) AS nombre,
                 m.nombre AS materia,
-                p.precio_hora,
-                p.modalidad,
-                AVG(CAST(c.puntuacion AS decimal(5,2))) AS calificacion,
-                COUNT(c.calificacion_id) AS total_calificaciones
-            FROM dbo.TutorPerfiles AS p
-            INNER JOIN dbo.Tutores AS t ON t.tutor_id = p.tutor_id
-            INNER JOIN dbo.Usuarios AS u ON u.id = t.tutor_id
-            INNER JOIN dbo.TutorMaterias AS tm ON tm.tutor_id = p.tutor_id
-            INNER JOIN dbo.Materias AS m ON m.materia_id = tm.materia_id
+                t.precio_hora,
+                t.modalidad,
+                resenas.calificacion,
+                COALESCE(resenas.total_calificaciones, 0) AS total_calificaciones
+            FROM dbo.tutores AS t
+            INNER JOIN dbo.usuarios AS u ON u.id_usuario = t.id_usuario
+            INNER JOIN dbo.tutor_materia AS tm ON tm.id_tutor = t.id_tutor
+            INNER JOIN dbo.materias AS m ON m.id_materia = tm.id_materia
             LEFT JOIN (
-                SELECT r.tutor_id, c.calificacion_id, c.puntuacion
-                FROM dbo.Calificaciones AS c
-                INNER JOIN dbo.Reservas AS r ON r.reserva_id = c.reserva_id
-            ) AS c ON c.tutor_id = p.tutor_id
-            WHERE " . implode(" AND ", $condiciones) . "
-            GROUP BY u.nombre, m.nombre, p.precio_hora, p.modalidad";
+                SELECT r.id_tutor,
+                    AVG(CAST(c.calificacion AS decimal(5,2))) AS calificacion,
+                    COUNT(c.id_resena) AS total_calificaciones
+                FROM dbo.tutorias AS r
+                INNER JOIN dbo.resenas AS c ON c.id_tutoria = r.id_tutoria
+                GROUP BY r.id_tutor
+            ) AS resenas ON resenas.id_tutor = t.id_tutor
+            WHERE " . implode(" AND ", $condiciones);
 
         if ($calificacionValida) {
-            $sqlTutores .= " HAVING AVG(CAST(c.puntuacion AS decimal(5,2))) >= ?";
+            $sqlTutores .= " AND resenas.calificacion >= ?";
             $parametros[] = (float) $filtroCalificacion;
         }
-        $sqlTutores .= " ORDER BY calificacion DESC, u.nombre ASC";
+        $sqlTutores .= " ORDER BY resenas.calificacion DESC, u.nombre ASC";
 
         $tutores = obtenerFilas($conexion, $sqlTutores, $parametros, $errorBaseDatos);
     }
@@ -244,7 +264,7 @@ $ruta_secciones = "../index.php";
         <?php elseif (!$tablasDisponibles): ?>
             <div class="dashboard-alert info" role="status">
                 <strong>El panel está listo, pero faltan tablas para mostrar datos.</strong>
-                Ejecuta <code>database/script_mejorado.sql</code> en una instalación nueva, o el script de migración si conservas la base anterior.
+                Ejecuta <code>database/adaptar_tutoresonline_para_aplicacion.sql</code> en la base <code>tutoresonline</code>.
             </div>
         <?php endif; ?>
 

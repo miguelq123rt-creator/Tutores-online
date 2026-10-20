@@ -4,7 +4,7 @@
 $servidor = "localhost";
 
 $opciones = array(
-    "Database" => "TutoOnline",
+    "Database" => "tutoresonline",
     "Encrypt" => false
 );
 

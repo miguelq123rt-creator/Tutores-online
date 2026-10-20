@@ -13,6 +13,15 @@
 USE [TutoOnline];
 GO
 
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_PADDING ON;
+SET ANSI_WARNINGS ON;
+SET ARITHABORT ON;
+SET CONCAT_NULL_YIELDS_NULL ON;
+SET NUMERIC_ROUNDABORT OFF;
+GO
+
 IF DB_ID(N'tutoresonline') IS NULL
     THROW 50100, 'No se encuentra la base de origen tutoresonline en esta instancia.', 1;
 IF OBJECT_ID(N'dbo.Usuarios', N'U') IS NULL
